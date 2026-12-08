@@ -1,10 +1,6 @@
 from typing import Any
-
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-
 from Utils.enums import ResponseStatus
-
 
 def custom_response(status: ResponseStatus, code: int, message: str, data: Any = None) -> JSONResponse:
     """
@@ -14,7 +10,7 @@ def custom_response(status: ResponseStatus, code: int, message: str, data: Any =
         "status": status.value,
         "code": code,
         "message": message,
-        "data": jsonable_encoder(data),
+        "data": data
     }
     return JSONResponse(status_code=code, content=content)
 

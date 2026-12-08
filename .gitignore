@@ -1,11 +1,20 @@
-# Python
+# Entorno virtual
 .venv/
-__pycache__/
-*.py[cod]
+venv/
 
 # Variables de entorno
 .env
 
+# Cache de Python
+__pycache__/
+*.pyc
+
+# Supabase local
+supabase/.branches/
+supabase/.temp/
+
+supabase/.temp/
+supabase/snippets/
 # Documentación y material de clases (local, no se publica)
 docs/clases/
 data/rag_pdfs/

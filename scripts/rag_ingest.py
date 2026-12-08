@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Indexa los PDFs de data/rag_pdfs en Supabase con pgvector.
+"""Indexa los PDFs de rag_pdfs en Supabase con pgvector.
 
 Uso:
-    .venv/bin/python scripts/rag_ingest.py
-    .venv/bin/python scripts/rag_ingest.py --reset
+    python scripts\rag_ingest.py
+    python scripts\rag_ingest.py --reset
 """
+
+#convierte todos los pdfs en chunks de texto, genera embeddings y los guarda en la base de datos supabase
 
 from __future__ import annotations
 

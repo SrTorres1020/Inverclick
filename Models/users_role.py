@@ -1,20 +1,25 @@
-from datetime import datetime
+# users_role.py
 from typing import Optional
-
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import ARRAY, BigInteger, DateTime, Identity, Text
+from sqlalchemy import String, Integer, Identity, ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
-
+from pydantic import BaseModel, ConfigDict
 from Repositories.database import Base
+
+# Role master: Tendra acceso a toda la capa de servicios
+# Role admin: Tendra acceso a la capa de usuarios
+# Role soporte: Tendra acceso a usuarios y login usuarios
 
 
 class UserRoleDTO(Base):
-    __tablename__ = "user_roles"
+    __tablename__ = "users_role"
 
-    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    role: Mapped[str] = mapped_column(Text, nullable=False)
-    modules: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    id: Mapped[int] = mapped_column(Integer, Identity(
+        always=False, start=1), primary_key=True)
+    role: Mapped[str] = mapped_column(String(100), nullable=False)
+    modules: Mapped[Optional[list[str]]] = mapped_column(
+        ARRAY(String), nullable=True, default=list)
+
+# --- Esquemas Pydantic con validación estricta (extra='forbid') ---
 
 
 class UserRoleCreateSchema(BaseModel):

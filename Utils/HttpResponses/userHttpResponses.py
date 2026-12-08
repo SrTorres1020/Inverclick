@@ -12,7 +12,7 @@ class UserHttpResponses:
     def success_get(userDTO: UserDTO) -> JSONResponse:
         return success_response(userDTO, "Usuario obtenido exitosamente", 200)
 
-    @staticmethod   
+    @staticmethod
     def success_get_all(users: list[UserDTO]) -> JSONResponse:
         return success_response(users, "Usuarios obtenidos exitosamente", 200)
 
@@ -41,24 +41,8 @@ class UserHttpResponses:
         return HTTPException(status_code=404, detail="País no encontrado")
 
     @staticmethod
-    def error_prefix_not_found() -> HTTPException:
-        return HTTPException(status_code=404, detail="Prefijo telefónico no encontrado")
-
-    @staticmethod
-    def error_id_type_not_found() -> HTTPException:
-        return HTTPException(status_code=404, detail="Tipo de identificación no encontrado")
-
-    @staticmethod
     def error_role_not_found() -> HTTPException:
         return HTTPException(status_code=404, detail="Rol de usuario no encontrado")
-
-    @staticmethod
-    def error_construction_company_not_found() -> HTTPException:
-        return HTTPException(status_code=404, detail="Constructora no encontrada")
-
-    @staticmethod
-    def error_validation(message: str) -> HTTPException:
-        return HTTPException(status_code=400, detail=message)
 
     @staticmethod
     def error_invalid_length(field: str, min_length: int, max_length: int) -> HTTPException:
@@ -79,3 +63,15 @@ class UserHttpResponses:
     @staticmethod
     def error_user_not_deleted() -> HTTPException:
         return HTTPException(status_code=400, detail="Usuario no eliminado")
+
+    @staticmethod
+    def error_invalid_email_format() -> HTTPException:
+        return HTTPException(status_code=400, detail="El formato del email no es válido")
+
+    @staticmethod
+    def error_invalid_phone_format() -> HTTPException:
+        return HTTPException(status_code=400, detail="El formato del número de celular no es válido")
+
+    @staticmethod
+    def error_invalid_name_format(field: str) -> HTTPException:
+        return HTTPException(status_code=400, detail=f"El campo {field} no puede contener caracteres numéricos")

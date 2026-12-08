@@ -1,24 +1,37 @@
-from datetime import datetime, timezone
 from typing import Any
-
-from Models.auth import AuthContext, LoginTokenResponseSchema
-from Models.users import UserDTO
-from Models.users_login import (
-    LoginRequestSchema,
-    UserLoginCreateSchema,
-    UserLoginDTO,
-    UserLoginResponseSchema,
-    UserLoginUpdateSchema,
-)
 from Repositories.IUsersLoginRepository import IUsersLoginRepository
 from Repositories.IUsuariosRepository import IUsuariosRepository
-from Repositories.UsersRoleRepository import UsersRoleRepository
-from Services.Security.CryptPass import get_password_hash, verify_password
-from Services.Security.JwtService import JwtService
+from Models.users_login import UserLoginDTO
 from Utils.HttpResponses.userLoginHttpResponses import UserLoginHttpResponses
-from Utils.enums import ALL_MODULES, AuthProvider
-from Utils.mappers.user_login_mapper import to_login_response
 from Utils.user_login_validator import UserLoginValidator
+from Services.Security.CryptPass import get_password_hash, verify_password
+
+
+def validateUserLogin(service: "UsersLoginService", loginDTO: UserLoginDTO | dict[str, Any]) -> UserLoginDTO:
+    if isinstance(loginDTO, dict):
+        user_id = loginDTO.get("user_id")
+        user_login = loginDTO.get("user_login")
+        login_dto = UserLoginDTO(**loginDTO)
+    else:
+        user_id = loginDTO.user_id
+        user_login = loginDTO.user_login
+        login_dto = loginDTO
+
+    invalid = service.validator.validate_user_login_dto_lengths(loginDTO)
+    if invalid:
+        field, min_len, max_len = invalid
+        raise service.http_responses.error_invalid_length(
+            field, min_len, max_len)
+
+    if user_id and service.users_repository:
+        user = service.users_repository.get_by_id(user_id)
+        if user is None:
+            raise service.http_responses.error_user_not_found()
+
+    if user_login and service.repository.get_by_user_login(user_login) is not None:
+        raise service.http_responses.error_login_already_exists()
+
+    return login_dto
 
 
 class UsersLoginService:
@@ -28,7 +41,11 @@ class UsersLoginService:
         http_responses: UserLoginHttpResponses,
         validator: UserLoginValidator,
         users_repository: IUsuariosRepository | None = None,
+<<<<<<< HEAD
+        roles_repository=None
+=======
         roles_repository: UsersRoleRepository | None = None,
+>>>>>>> eeec619c5fe8226ecd982137003750e8956342f6
     ):
         self.repository = repository
         self.http_responses = http_responses
@@ -36,6 +53,70 @@ class UsersLoginService:
         self.users_repository = users_repository
         self.roles_repository = roles_repository
 
+<<<<<<< HEAD
+    def get_by_id(self, login_id: int) -> UserLoginDTO | None:
+        login: UserLoginDTO | None = self.repository.get_by_id(login_id)
+        if login is None:
+            raise self.http_responses.error_login_not_found()
+        return login
+
+    def get_by_user_id(self, user_id: int) -> UserLoginDTO | None:
+        login: UserLoginDTO | None = self.repository.get_by_user_id(user_id)
+        if login is None:
+            raise self.http_responses.error_login_not_found()
+        return login
+
+    def get_by_user_login(self, user_login: str) -> UserLoginDTO | None:
+        login: UserLoginDTO | None = self.repository.get_by_user_login(
+            user_login)
+        if login is None:
+            raise self.http_responses.error_login_not_found()
+        return login
+
+    def get_all(self, skip: int = 0, limit: int = 100) -> list[UserLoginDTO]:
+        logins: list[UserLoginDTO] = self.repository.get_all(skip, limit)
+        return logins
+
+    def create(self, loginDTO: UserLoginDTO) -> UserLoginDTO:
+        login_dto = validateUserLogin(self, loginDTO)
+        # Hashear la contraseña antes de persistir en la base de datos
+        if login_dto.user_password:
+            login_dto.user_password = get_password_hash(
+                login_dto.user_password)
+
+        login: UserLoginDTO = self.repository.create(login_dto)
+        if login is None:
+            raise self.http_responses.error_login_not_created()
+        return login
+
+    def update(self, login_id: int, login_data: dict[str, Any] | UserLoginDTO) -> UserLoginDTO | None:
+        invalid = self.validator.validate_user_login_dto_lengths(login_data)
+        if invalid:
+            field, min_len, max_len = invalid
+            raise self.http_responses.error_invalid_length(
+                field, min_len, max_len)
+
+        # Hashear la nueva contraseña si viene presente en la actualización
+        if isinstance(login_data, dict):
+            data_to_update = login_data.copy()
+            if "user_password" in data_to_update and data_to_update["user_password"]:
+                data_to_update["user_password"] = get_password_hash(
+                    data_to_update["user_password"])
+        else:
+            data_to_update = login_data
+            if data_to_update.user_password:
+                data_to_update.user_password = get_password_hash(
+                    data_to_update.user_password)
+
+        login: UserLoginDTO | None = self.repository.update(
+            login_id, data_to_update)
+        if login is None:
+            raise self.http_responses.error_login_not_updated()
+        return login
+
+    def delete(self, login_id: int) -> bool:
+        success: bool = self.repository.delete(login_id)
+=======
     @staticmethod
     def _normalize_modules(modules: list[str]) -> list[str]:
         if "all" in modules:
@@ -137,10 +218,46 @@ class UsersLoginService:
 
     def delete(self, login_id: int) -> bool:
         success = self.repository.delete(login_id)
+>>>>>>> eeec619c5fe8226ecd982137003750e8956342f6
         if not success:
             raise self.http_responses.error_login_not_deleted()
         return success
 
+<<<<<<< HEAD
+    def verify_credentials(self, user_login: str, plain_password: str) -> UserLoginDTO | None:
+        """Compara la contraseña en texto plano contra el hash almacenado."""
+        login = self.repository.get_by_user_login(user_login)
+        if login is None or not login.user_password:
+            return None
+        if not verify_password(plain_password, login.user_password):
+            return None
+        return login
+
+    def authenticate(self, user_login: str, plain_password: str) -> tuple[UserLoginDTO, str | None, int | None]:
+        login = self.repository.get_by_user_login(user_login)
+        if login is None or not login.user_password:
+            raise self.http_responses.error_invalid_credentials()
+        if not verify_password(plain_password, login.user_password):
+            raise self.http_responses.error_invalid_credentials()
+        if not login.active:
+            raise self.http_responses.error_account_inactive()
+
+        role_name = None
+        # constructora_id solo se llena si el rol del usuario es "constructora";
+        # para cualquier otro rol (admin, master, soporte) se queda en None
+        constructora_id = None
+        if self.users_repository and self.roles_repository:
+            user = self.users_repository.get_by_id(login.user_id)
+            if user and user.user_id_role:
+                role = self.roles_repository.get_by_id(user.user_id_role)
+                if role:
+                    role_name = role.role
+                    if role_name == "constructora":
+                        constructora_id = getattr(
+                            user, "constructora_id", None)
+
+        return login, role_name, constructora_id
+=======
     def authenticate(self, credentials: LoginRequestSchema) -> LoginTokenResponseSchema:
         if self.users_repository is None:
             raise self.http_responses.error_invalid_credentials()
@@ -186,3 +303,4 @@ class UsersLoginService:
             role=auth_context.role_name,
             modules=auth_context.modules,
         )
+>>>>>>> eeec619c5fe8226ecd982137003750e8956342f6

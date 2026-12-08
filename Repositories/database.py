@@ -1,86 +1,49 @@
 # database.py
 import os
-
-from dotenv import load_dotenv
-from fastapi import HTTPException, status
 from sqlalchemy import create_engine
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import sessionmaker, DeclarativeBase
+from dotenv import load_dotenv
 
+# Cargar las variables de entorno
 load_dotenv()
 
+# Obtener la URL (Asegúrate de que no devuelva None)
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 if DATABASE_URL and DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
+# Crear el engine con search_path configurado al esquema inverclick
 engine = create_engine(
-    DATABASE_URL,
+    DATABASE_URL, 
     echo=False,
-    pool_pre_ping=True,
+    pool_pre_ping=True,  # Para verificar la conexión antes de usarla
     pool_recycle=300,
-    connect_args=(
-        {
-            "options": "-c search_path=public,extensions",
-            "connect_timeout": 15,
-            "keepalives": 1,
-            "keepalives_idle": 30,
-            "keepalives_interval": 10,
-            "keepalives_count": 5,
-        }
-        if DATABASE_URL and DATABASE_URL.startswith("postgresql")
-        else {}
-    ),
+    connect_args={
+        "options": "-c search_path=public,extensions",
+        "connect_timeout": 15,
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+         } if DATABASE_URL and DATABASE_URL.startswith("postgresql") else {}
 )
 
+#pull de conexiones, conexion constante keepalive, con el pull de conexiones se considera que siempre haya una conexion abierta,
+#se ahorra tiempos de respuestas por cada endpoint
+
+# Configurar la fábrica de sesiones
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-
+# Clase base para definir nuestros modelos (Sintaxis SQLAlchemy 2.0)
 class Base(DeclarativeBase):
     pass
 
-
-def _register_models() -> None:
-    import Models  # noqa: F401
-
-
-_register_models()
-
-
+# Dependencia para inyectar la sesión en tus rutas o servicios
 def get_db():
     db = SessionLocal()
     try:
-        from Repositories.seed_reference_data import (
-            ensure_admin_all_modules,
-            ensure_constructora_role_modules,
-            ensure_default_roles,
-            ensure_id_types,
-            ensure_sso_default_role,
-        )
-
-        ensure_id_types(db)
-        ensure_default_roles(db)
-        ensure_sso_default_role(db)
-        ensure_constructora_role_modules(db)
-        ensure_admin_all_modules(db)
         yield db
-    except OperationalError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "No se pudo conectar a PostgreSQL. "
-                "Inicia Supabase local (`npx supabase start`) o Docker, "
-                "y verifica DATABASE_URL en el archivo .env."
-            ),
-        ) from exc
-    except SQLAlchemyError as exc:
-        db.rollback()
-        orig = getattr(exc, "orig", None)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(orig or exc),
-        ) from exc
     finally:
         db.close()
 
@@ -91,36 +54,43 @@ def get_db_session():
     finally:
         db.close()
 
-
+# Función para verificar la conexión y la estructura de las tablas sin alterarlas
 def verify_db_connection_and_schema():
     from sqlalchemy import inspect, text
-
-    from Models.users import UserDTO
-
+    from Models.users import UserDTO  # Importación diferida para evitar ciclos
+    
     try:
+        # 1. Verificar la conexión básica ejecutando una consulta rápida
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
             print("DATABASE: Conexión establecida con éxito.")
-
+            
+            # 2. Inspeccionar la base de datos
             inspector = inspect(engine)
             table_name = UserDTO.__tablename__
             schema = UserDTO.__table__.schema
-
+            
+            # Verificar si la tabla existe
             if not inspector.has_table(table_name, schema=schema):
-                print(f"DATABASE ERROR: La tabla '{table_name}' no existe en la base de datos.")
-                return False
-
-            db_columns = {col["name"] for col in inspector.get_columns(table_name, schema=schema)}
-            required_columns = {"id", "name", "surname", "email", "id_number", "id_type_id", "role_id"}
-
-            missing = required_columns - db_columns
-            if missing:
-                print(f"DATABASE ERROR: Faltan columnas en '{table_name}': {', '.join(sorted(missing))}")
-                return False
-
+                if schema and inspector.has_table(table_name):
+                    schema = None
+                else:
+                    print(f"DATABASE ERROR: La tabla '{table_name}' no existe en la base de datos.")
+                    return False
+                
+            # 3. Verificar que las columnas coincidan
+            db_columns = {col["name"]: col for col in inspector.get_columns(table_name, schema=schema)}
+            model_columns = UserDTO.__table__.columns
+            
+            for col in model_columns:
+                if col.name not in db_columns:
+                    print(f"DATABASE ERROR: La columna '{col.name}' definida en el modelo no existe en la tabla real.")
+                    return False
+            
             print(f"DATABASE: Estructura de la tabla '{table_name}' verificada y correcta.")
             return True
-
+            
     except Exception as e:
         print(f"DATABASE ERROR: Fallo al verificar la conexión o estructura: {e}")
         return False
+

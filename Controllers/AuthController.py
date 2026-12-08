@@ -1,95 +1,53 @@
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Depends
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
-
-from Models.auth import LoginTokenResponseSchema
 from Repositories.database import get_db
 from Repositories.UsersLoginRepository import UsersLoginRepository
-from Repositories.UsersRoleRepository import UsersRoleRepository
 from Repositories.UsuariosRepository import UsersRepository
-from Services.Impl.AuthHybridService import AuthHybridService
+from Repositories.UsersRoleRepository import UsersRoleRepository
 from Services.Security.KeycloakService import KeycloakService
+from Services.Impl.SsoLoginService import SsoLoginService
+from Services.Security.JWTHandler import create_access_token
+from Utils.HttpResponses.ssoHttpResponses import SsoHttpResponses
+from Models.users_login import TokenResponseSchema
 
-router = APIRouter(prefix="/auth", tags=["Auth / SSO"])
-
-
-def get_auth_hybrid_service(db: Session = Depends(get_db)) -> AuthHybridService:
-    return AuthHybridService(
-        users_repository=UsersRepository(db),
-        login_repository=UsersLoginRepository(db),
-        roles_repository=UsersRoleRepository(db),
-        keycloak_service=KeycloakService(),
-    )
+router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
-@router.get("/keycloak")
-def keycloak_login(service: AuthHybridService = Depends(get_auth_hybrid_service)):
+def get_sso_login_service(db: Session = Depends(get_db)) -> SsoLoginService:
+    keycloak = KeycloakService()
+    login_repository = UsersLoginRepository(db)
+    users_repository = UsersRepository(db)
+    roles_repository = UsersRoleRepository(db)
+    http_responses = SsoHttpResponses()
+    return SsoLoginService(keycloak, login_repository, users_repository, roles_repository, http_responses)
+
+
+@router.get("/keycloak/login")
+def keycloak_login(sso: SsoLoginService = Depends(get_sso_login_service)):
     """
-    Redirige al usuario al servidor Keycloak (Authorization Code Flow).
-    Endpoint público — no altera el login local ni los módulos protegidos.
+    Redirige al usuario a la pantalla de login de Keycloak.
     """
-    return RedirectResponse(url=service.get_keycloak_login_url(), status_code=302)
+    url = sso.get_authorization_url()
+    return RedirectResponse(url)
 
 
-@router.get("/keycloak/callback")
-def keycloak_callback(
-    request: Request,
-    code: str | None = Query(default=None),
-    state: str | None = Query(default=None),
-    service: AuthHybridService = Depends(get_auth_hybrid_service),
-):
+@router.get("/keycloak/callback", response_model=TokenResponseSchema)
+def keycloak_callback(code: str, sso: SsoLoginService = Depends(get_sso_login_service)):
     """
-    Callback OAuth: intercambia el code por identidad Keycloak,
-    aprovisiona el perfil local si es necesario y emite el JWT local unificado.
-
-    En navegador responde HTML y limpia el `code` de la URL (evita invalid_grant al refrescar).
+    Keycloak redirige aquí después de que el usuario inicia sesión.
+    CA2: busca o crea el usuario local, asigna rol.
+    Genera el MISMO tipo de JWT que el login local.
     """
-    token_response: LoginTokenResponseSchema = service.handle_keycloak_callback(
-        code=code, state=state
-    )
-    accept = (request.headers.get("accept") or "").lower()
-    wants_html = "text/html" in accept and "application/json" not in accept.split(",")[0]
+    login_data, role_name, constructora_id = sso.authenticate_with_code(code)
 
-    if wants_html:
-        payload = token_response.model_dump_json(indent=2)
-        html = f"""<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8"/>
-  <title>Inverclick — SSO OK</title>
-  <style>
-    body {{ font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }}
-    pre {{ background: #f4f4f4; padding: 1rem; overflow: auto; border-radius: 8px; }}
-    a {{ color: #0b5fff; }}
-  </style>
-</head>
-<body>
-  <h1>Inicio de sesión SSO exitoso</h1>
-  <p>Copia el <code>access_token</code> para usarlo en Swagger (Authorize).</p>
-  <p><a href="/docs">Abrir Swagger</a> · <a href="/auth/keycloak">Volver a iniciar SSO</a></p>
-  <pre id="token">{payload}</pre>
-  <script>
-    // Quita code/state de la barra de direcciones para que F5 no reutilice el code.
-    if (window.history && window.history.replaceState) {{
-      window.history.replaceState({{}}, document.title, "/auth/done");
-    }}
-  </script>
-</body>
-</html>"""
-        return HTMLResponse(content=html, status_code=200)
+    token_data = {
+        "sub": str(login_data.user_id),
+        "user_login": login_data.user_login,
+        "role": role_name,
+    }
+    if constructora_id is not None:
+        token_data["constructora_id"] = constructora_id
 
-    return JSONResponse(content=token_response.model_dump(), status_code=200)
-
-
-@router.get("/done", response_class=HTMLResponse)
-def auth_done():
-    """Página limpia tras SSO (sin code en la URL). Evita invalid_grant al refrescar."""
-    return """<!DOCTYPE html>
-<html lang="es">
-<head><meta charset="utf-8"/><title>Inverclick — SSO</title></head>
-<body style="font-family:system-ui;max-width:640px;margin:2rem auto;padding:0 1rem">
-  <h1>Sesión SSO ya procesada</h1>
-  <p>Si necesitas un token nuevo, inicia de nuevo (no uses la URL vieja del callback):</p>
-  <p><a href="/auth/keycloak">Iniciar SSO otra vez</a> · <a href="/docs">Swagger</a></p>
-</body>
-</html>"""
+    access_token = create_access_token(token_data)
+    return TokenResponseSchema(access_token=access_token)

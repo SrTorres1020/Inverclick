@@ -1,45 +1,35 @@
-"""Comunicación con Keycloak (OAuth 2.0 Authorization Code). Aislado de la lógica de negocio."""
-
-from __future__ import annotations
-
-import base64
-import hashlib
-import hmac
+# KeycloakService.py
+# CA4: toda la comunicación con el servidor Keycloak vive AQUÍ y solo aquí.
+#
+# Esta clase no sabe nada de usuarios, roles ni base de datos: solo sabe
+# construir la URL de login de Keycloak, cambiar un "code" por tokens y
+# pedir los datos del usuario. Quien decide qué hacer con esos datos
+# (crear el usuario, asignar rol, emitir el JWT) es SsoLoginService.
+import json
 import os
-import time
-from dataclasses import dataclass
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
-from urllib.parse import urlencode
 
-import httpx
-
-
-class KeycloakConfigError(RuntimeError):
-    """Configuración de Keycloak incompleta o inválida."""
+REQUEST_TIMEOUT_SECONDS = 10
 
 
-class KeycloakCommunicationError(RuntimeError):
-    """Error al comunicarse con el servidor Keycloak."""
+class KeycloakError(Exception):
+    """Error al hablar con Keycloak. 'kind' indica qué falló para que
+    la capa de arriba lo traduzca a una respuesta HTTP adecuada."""
 
+    NOT_CONFIGURED = "not_configured"
+    INVALID_CODE = "invalid_code"
+    UNAVAILABLE = "unavailable"
 
-class KeycloakInvalidGrantError(KeycloakCommunicationError):
-    """El authorization code es inválido, expiró o ya fue usado."""
-
-
-@dataclass(frozen=True)
-class KeycloakUserInfo:
-    external_id: str
-    email: str
-    name: str | None
-    given_name: str | None
-    family_name: str | None
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
 
 
 class KeycloakService:
-    """Encapsula autorización, intercambio de código y userinfo de Keycloak."""
-
-    STATE_TTL_SECONDS = 600
-
     def __init__(
         self,
         server_url: str | None = None,
@@ -47,165 +37,95 @@ class KeycloakService:
         client_id: str | None = None,
         client_secret: str | None = None,
         redirect_uri: str | None = None,
-        state_secret: str | None = None,
     ):
-        self.server_url = (server_url or os.getenv("KEYCLOAK_SERVER_URL", "")).rstrip("/")
+        # Si no se pasan valores, se leen de las variables del archivo .env
+        self.server_url = (server_url or os.getenv(
+            "KEYCLOAK_URL", "")).rstrip("/")
         self.realm = realm or os.getenv("KEYCLOAK_REALM", "")
         self.client_id = client_id or os.getenv("KEYCLOAK_CLIENT_ID", "")
-        self.client_secret = client_secret or os.getenv("KEYCLOAK_CLIENT_SECRET", "")
+        self.client_secret = client_secret or os.getenv(
+            "KEYCLOAK_CLIENT_SECRET", "")
         self.redirect_uri = redirect_uri or os.getenv(
-            "KEYCLOAK_REDIRECT_URI",
-            "http://127.0.0.1:8000/auth/keycloak/callback",
-        )
-        self.state_secret = state_secret or os.getenv(
-            "KEYCLOAK_STATE_SECRET",
-            os.getenv("JWT_SECRET_KEY", "inverclick-dev-secret-change-in-production"),
-        )
+            "KEYCLOAK_REDIRECT_URI", "")
 
-    def ensure_configured(self) -> None:
+    # --- URLs de Keycloak (OpenID Connect) ---
+
+    def _realm_url(self) -> str:
+        return f"{self.server_url}/realms/{self.realm}/protocol/openid-connect"
+
+    def _ensure_configured(self) -> None:
         missing = [
-            name
-            for name, value in (
-                ("KEYCLOAK_SERVER_URL", self.server_url),
+            name for name, value in (
+                ("KEYCLOAK_URL", self.server_url),
                 ("KEYCLOAK_REALM", self.realm),
                 ("KEYCLOAK_CLIENT_ID", self.client_id),
-                ("KEYCLOAK_CLIENT_SECRET", self.client_secret),
                 ("KEYCLOAK_REDIRECT_URI", self.redirect_uri),
-            )
-            if not value
+            ) if not value
         ]
         if missing:
-            raise KeycloakConfigError(
-                f"Configuración Keycloak incompleta. Faltan: {', '.join(missing)}"
+            raise KeycloakError(
+                KeycloakError.NOT_CONFIGURED,
+                f"Falta configurar Keycloak en el .env: {', '.join(missing)}"
             )
 
-    @property
-    def _realm_base(self) -> str:
-        return f"{self.server_url}/realms/{self.realm}"
+    # --- Operaciones ---
 
-    @property
-    def authorization_endpoint(self) -> str:
-        return f"{self._realm_base}/protocol/openid-connect/auth"
-
-    @property
-    def token_endpoint(self) -> str:
-        return f"{self._realm_base}/protocol/openid-connect/token"
-
-    @property
-    def userinfo_endpoint(self) -> str:
-        return f"{self._realm_base}/protocol/openid-connect/userinfo"
-
-    def create_state(self) -> str:
-        """Estado firmado (CSRF) con marca de tiempo."""
-        timestamp = str(int(time.time()))
-        signature = hmac.new(
-            self.state_secret.encode("utf-8"),
-            timestamp.encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
-        token = f"{timestamp}.{base64.urlsafe_b64encode(signature).decode('ascii')}"
-        return token
-
-    def validate_state(self, state: str | None) -> bool:
-        if not state or "." not in state:
-            return False
-        timestamp_str, signature_b64 = state.split(".", 1)
-        try:
-            timestamp = int(timestamp_str)
-        except ValueError:
-            return False
-        if abs(int(time.time()) - timestamp) > self.STATE_TTL_SECONDS:
-            return False
-        expected = hmac.new(
-            self.state_secret.encode("utf-8"),
-            timestamp_str.encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
-        try:
-            provided = base64.urlsafe_b64decode(signature_b64.encode("ascii"))
-        except (ValueError, TypeError):
-            return False
-        return hmac.compare_digest(expected, provided)
-
-    def build_authorization_url(self, state: str | None = None) -> str:
-        self.ensure_configured()
+    def get_authorization_url(self, state: str | None = None) -> str:
+        """URL a la que se redirige al usuario para que inicie sesión en Keycloak."""
+        self._ensure_configured()
         params = {
             "client_id": self.client_id,
             "response_type": "code",
             "scope": "openid email profile",
             "redirect_uri": self.redirect_uri,
-            "state": state or self.create_state(),
         }
-        return f"{self.authorization_endpoint}?{urlencode(params)}"
+        if state:
+            params["state"] = state
+        return f"{self._realm_url()}/auth?{urllib.parse.urlencode(params)}"
 
     def exchange_code_for_tokens(self, code: str) -> dict[str, Any]:
-        """Intercambia el authorization code por tokens de Keycloak."""
-        self.ensure_configured()
-        data = {
+        """Cambia el 'code' que Keycloak entrega en el callback por los tokens."""
+        self._ensure_configured()
+        form = {
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": self.redirect_uri,
             "client_id": self.client_id,
-            "client_secret": self.client_secret,
         }
-        try:
-            with httpx.Client(timeout=20.0) as client:
-                response = client.post(
-                    self.token_endpoint,
-                    data=data,
-                    headers={"Content-Type": "application/x-www-form-urlencoded"},
-                )
-        except httpx.HTTPError as exc:
-            raise KeycloakCommunicationError(f"No se pudo contactar Keycloak: {exc}") from exc
+        if self.client_secret:
+            form["client_secret"] = self.client_secret
 
-        if response.status_code >= 400:
-            body = response.text
-            if response.status_code == 400 and "invalid_grant" in body:
-                raise KeycloakInvalidGrantError(
-                    "El código OAuth de Keycloak no es válido, expiró o ya se usó. "
-                    "No refresques la URL del callback: vuelve a iniciar en GET /auth/keycloak."
-                )
-            raise KeycloakCommunicationError(
-                f"Keycloak rechazó el intercambio de código (HTTP {response.status_code}): {body}"
-            )
-        payload = response.json()
-        if "access_token" not in payload:
-            raise KeycloakCommunicationError("Respuesta de Keycloak sin access_token")
-        return payload
-
-    def fetch_userinfo(self, access_token: str) -> KeycloakUserInfo:
-        """Obtiene el perfil del usuario autenticado en Keycloak."""
-        self.ensure_configured()
-        try:
-            with httpx.Client(timeout=20.0) as client:
-                response = client.get(
-                    self.userinfo_endpoint,
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
-        except httpx.HTTPError as exc:
-            raise KeycloakCommunicationError(f"No se pudo obtener userinfo: {exc}") from exc
-
-        if response.status_code >= 400:
-            raise KeycloakCommunicationError(
-                f"Keycloak rechazó userinfo (HTTP {response.status_code}): {response.text}"
-            )
-
-        data = response.json()
-        external_id = data.get("sub")
-        email = data.get("email")
-        if not external_id or not email:
-            raise KeycloakCommunicationError(
-                "userinfo de Keycloak incompleto: se requieren 'sub' y 'email'"
-            )
-
-        return KeycloakUserInfo(
-            external_id=str(external_id),
-            email=str(email).strip().lower(),
-            name=data.get("name"),
-            given_name=data.get("given_name"),
-            family_name=data.get("family_name"),
+        request = urllib.request.Request(
+            f"{self._realm_url()}/token",
+            data=urllib.parse.urlencode(form).encode("utf-8"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
         )
+        return self._send(request, error_kind_on_4xx=KeycloakError.INVALID_CODE)
 
-    def authenticate_with_code(self, code: str) -> KeycloakUserInfo:
-        tokens = self.exchange_code_for_tokens(code)
-        return self.fetch_userinfo(tokens["access_token"])
+    def get_user_info(self, access_token: str) -> dict[str, Any]:
+        """Pide a Keycloak los datos del usuario (sub, email, nombre...)."""
+        self._ensure_configured()
+        request = urllib.request.Request(
+            f"{self._realm_url()}/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+            method="GET",
+        )
+        return self._send(request, error_kind_on_4xx=KeycloakError.INVALID_CODE)
+
+    # --- Utilidad interna ---
+
+    @staticmethod
+    def _send(request: urllib.request.Request, error_kind_on_4xx: str) -> dict[str, Any]:
+        try:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if 400 <= e.code < 500:
+                raise KeycloakError(
+                    error_kind_on_4xx, f"Keycloak rechazó la solicitud ({e.code})")
+            raise KeycloakError(
+                KeycloakError.UNAVAILABLE, f"Keycloak respondió con error ({e.code})")
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            raise KeycloakError(
+                KeycloakError.UNAVAILABLE, f"No se pudo contactar a Keycloak: {e}")

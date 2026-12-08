@@ -1,37 +1,44 @@
+# users_login.py
 from datetime import datetime
 from typing import Optional
-
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Identity, Integer, Text
+from sqlalchemy import String, Integer, Boolean, DateTime, ForeignKey, Identity
 from sqlalchemy.orm import Mapped, mapped_column
-
+from pydantic import BaseModel, ConfigDict
 from Repositories.database import Base
 
 
 class UserLoginDTO(Base):
-    __tablename__ = "user_login"
+    __tablename__ = "users_login"
 
-    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, Identity(
+        always=False, start=1), primary_key=True)
     user_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False
     )
-    # Nullable: usuarios autenticados solo vía Keycloak no tienen contraseña local (HU04).
-    password_hash: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    refresh_token_hash: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    refresh_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    auth_provider: Mapped[str] = mapped_column(Text, nullable=False, default="local")
-    external_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    user_login: Mapped[str] = mapped_column(String(100), nullable=False)
+    user_password: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True)
+    created_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=datetime.utcnow)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(
+        timezone=True), nullable=True, default=datetime.utcnow, onupdate=datetime.utcnow)
+    active: Mapped[Optional[bool]] = mapped_column(
+        Boolean, nullable=True, default=True)
+    # Trazabilidad de origen: 'local' (usuario/contraseña) o 'keycloak' (SSO).
+    identity_provider: Mapped[str] = mapped_column(
+        String, nullable=False, default="local", server_default="local")
+    # ID del usuario en Keycloak (claim 'sub'). Solo se llena para cuentas SSO.
+    external_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+# --- Esquemas Pydantic con validación estricta (extra='forbid') ---
 
 
 class LoginRequestSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
-    email: str
+    user_login: str
     user_password: str
 
 
@@ -39,13 +46,15 @@ class UserLoginCreateSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
     user_id: int
-    user_password: str
+    user_login: str
+    user_password: Optional[str] = None
     active: Optional[bool] = True
 
 
 class UserLoginUpdateSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
 
+    user_login: Optional[str] = None
     user_password: Optional[str] = None
     active: Optional[bool] = None
 
@@ -55,10 +64,11 @@ class UserLoginResponseSchema(BaseModel):
 
     id: int
     user_id: int
-    email: Optional[str] = None
+    user_login: str
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     active: Optional[bool] = True
-    auth_provider: Optional[str] = "local"
-    external_id: Optional[str] = None
-    has_local_password: Optional[bool] = None
+
+
+class TokenResponseSchema(BaseModel):
+    access_token: str
